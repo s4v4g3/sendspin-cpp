@@ -81,6 +81,9 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <fstream>
+#include <nlohmann/json.hpp>
+using nlohmann::json;
 
 using namespace sendspin;
 
@@ -89,8 +92,6 @@ static const char* SENDSPIN_PATH = "/sendspin";
 
 // Tracks total audio bytes received (used when PortAudio is unavailable)
 #if defined(SENDSPIN_ENABLE_PLAYER) && !defined(BASIC_CLIENT_HAS_AUDIO_SINK)
-static size_t null_audio_total_bytes = 0;
-#else
 static size_t null_audio_total_bytes = 0;
 #endif
 
@@ -302,10 +303,13 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    std::ifstream f("shows.json");
+    json show_data = json::parse(f);
+
     SendspinClient::set_log_level(log_level);
 
     // Optional name from remaining arguments
-    std::string friendly_name = (optind < argc) ? argv[optind] : "Basic Client";
+    std::string friendly_name = (optind < argc) ? argv[optind] : "WLED c++ Client";
 
     // Configure the client
     SendspinClientConfig config;
@@ -384,7 +388,7 @@ int main(int argc, char* argv[]) {
         // The sink opens its PortAudio stream in each write's format.
         size_t on_audio_output(std::span<const uint8_t> pcm, const AudioFormat& format,
                                uint32_t timeout_ms) override {
-#if 0
+#ifdef BASIC_CLIENT_HAS_AUDIO_SINK
             return sink.write(pcm, format, timeout_ms);
 #else
             (void)format;
@@ -511,7 +515,7 @@ int main(int argc, char* argv[]) {
     client.set_network_provider(&network_provider);
 
     // Start the server
-    fprintf(stderr, "Starting Sendspin basic client on port %u...\n", server_port);
+    fprintf(stderr, "Starting Sendspin wled client on port %u...\n", server_port);
 
     if (!client.start()) {
         fprintf(stderr, "Failed to start server\n");
