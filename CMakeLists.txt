@@ -266,6 +266,7 @@ else()
     # Examples
     if(BUILD_EXAMPLES)
         add_subdirectory(examples/basic_client)
+        add_subdirectory(examples/wled_client)
         # tui_client parses its options with POSIX getopt(), which Windows lacks
         if(NOT WIN32)
             add_subdirectory(examples/tui_client)
