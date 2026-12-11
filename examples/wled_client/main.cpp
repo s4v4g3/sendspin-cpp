@@ -42,14 +42,8 @@
 #include "sendspin/player_role.h"
 #include "sendspin/types.h"
 #include "file_persistence_provider.h"
-// The audio sink exists to feed the player, so it follows the player's compile gate as well as
-// PortAudio's availability.
-#if defined(SENDSPIN_HAS_PORTAUDIO) && defined(SENDSPIN_ENABLE_PLAYER)
-#define BASIC_CLIENT_HAS_AUDIO_SINK
-#endif
-#ifdef BASIC_CLIENT_HAS_AUDIO_SINK
 #include "portaudio_sink.h"
-#endif
+#include "show_player.h"
 
 #ifdef _WIN32
 #include "win_getopt.h"
@@ -89,11 +83,6 @@ using namespace sendspin;
 
 static constexpr uint16_t DEFAULT_SENDSPIN_PORT = SendspinClientConfig::DEFAULT_SERVER_PORT;
 static const char* SENDSPIN_PATH = "/sendspin";
-
-// Tracks total audio bytes received (used when PortAudio is unavailable)
-#if defined(SENDSPIN_ENABLE_PLAYER) && !defined(BASIC_CLIENT_HAS_AUDIO_SINK)
-static size_t null_audio_total_bytes = 0;
-#endif
 
 #ifdef SENDSPIN_HAS_MDNS
 // Manages mDNS service advertisement via dns_sd.h
@@ -195,7 +184,7 @@ static void poll_window_keys() {}
 
 static void print_usage(const char* prog) {
     fprintf(stderr, "Usage: %s [options] [name]\n", prog);
-    fprintf(stderr, "  name          Friendly name (default: \"Basic Client\")\n\n");
+    fprintf(stderr, "  name          Friendly name (default: \"WLED c++ Client\")\n\n");
     fprintf(stderr, "Options:\n");
     fprintf(stderr, "  -u URL        Connect to a WebSocket URL (e.g. ws://192.168.1.10:8928/sendspin)\n");
     fprintf(stderr, "  -p PORT       Listen on PORT (default: %u)\n", DEFAULT_SENDSPIN_PORT);
@@ -303,8 +292,8 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    std::ifstream f("shows.json");
-    json show_data = json::parse(f);
+    ShowLibrary show_library;
+    ShowPlayer show_player("10.4.1.144", show_library);
 
     SendspinClient::set_log_level(log_level);
 
@@ -315,7 +304,7 @@ int main(int argc, char* argv[]) {
     SendspinClientConfig config;
     // client_id is derived from the static X25519 keypair; do not set it here.
     config.name = friendly_name;
-    config.product_name = "sendspin-cpp host example";
+    config.product_name = "sendspin-cpp wled player client";
     config.manufacturer = "sendspin-cpp";
     config.software_version = "0.1.0";
     config.server_port = server_port;
@@ -335,9 +324,7 @@ int main(int argc, char* argv[]) {
     }
 
     // Create audio output and client
-#ifdef BASIC_CLIENT_HAS_AUDIO_SINK
     PortAudioSink audio_sink;
-#endif
 
     // Persist the static keypair (and pairing state) so client_id and pairing records survive
     // restarts. Path: $HOME/.sendspin.json (regenerated if the file is absent).
@@ -349,7 +336,6 @@ int main(int argc, char* argv[]) {
     client.set_unpaired_access_enabled(unpaired_access);
 
     // Add roles
-#ifdef SENDSPIN_ENABLE_PLAYER
     PlayerRoleConfig player_config;
     player_config.audio_formats = {
         {SendspinCodecFormat::FLAC, 2, 44100, 16},
@@ -367,58 +353,43 @@ int main(int argc, char* argv[]) {
     if (!server_volume) {
         player.update_volume(100);
     }
-#endif
-#ifdef SENDSPIN_ENABLE_CONTROLLER
     // Added for its side effect: the client offers the role and accepts server/state for it.
     (void)client.add_controller();
-#endif
-#ifdef SENDSPIN_ENABLE_METADATA
     auto& metadata = client.add_metadata();
-#endif
 
     // --- Listener implementations ---
 
-#ifdef SENDSPIN_ENABLE_PLAYER
     struct BasicPlayerListener : PlayerRoleListener {
-#ifdef BASIC_CLIENT_HAS_AUDIO_SINK
         PortAudioSink& sink;
-        explicit BasicPlayerListener(PortAudioSink& s) : sink(s) {}
-#endif
+        ShowPlayer& show_player;
+        explicit BasicPlayerListener(PortAudioSink& s, ShowPlayer& sp) : sink(s), show_player(sp) {}
 
         // The sink opens its PortAudio stream in each write's format.
         size_t on_audio_output(std::span<const uint8_t> pcm, const AudioFormat& format,
                                uint32_t timeout_ms) override {
-#ifdef BASIC_CLIENT_HAS_AUDIO_SINK
             return sink.write(pcm, format, timeout_ms);
-#else
-            (void)format;
-            (void)timeout_ms;
-            null_audio_total_bytes += pcm.size();
-            return pcm.size();
-#endif
         }
 
         void on_stream_start() override {
             fprintf(stderr, ">>> Stream started\n");
+            show_player.set_is_playing(true);
         }
 
         void on_stream_end() override {
             fprintf(stderr, ">>> Stream ended\n");
-#ifdef BASIC_CLIENT_HAS_AUDIO_SINK
             sink.clear();
-#endif
+            show_player.set_is_playing(false);
         }
 
-#ifdef BASIC_CLIENT_HAS_AUDIO_SINK
         void on_volume_changed(uint8_t vol) override { sink.set_volume(vol); }
         void on_mute_changed(bool muted) override { sink.set_muted(muted); }
-#endif
     };
-#endif
 
-#ifdef SENDSPIN_ENABLE_METADATA
     struct BasicMetadataListener : MetadataRoleListener {
+        ShowPlayer& show_player;
+        explicit BasicMetadataListener(ShowPlayer& sp) : show_player(sp) {}
         void on_track_metadata(const TrackMetadata& md) override {
+            show_player.on_track_metadata_updated(md);
             if (md.title.has_value()) {
                 const std::string_view artist = md.artist.value_or("Unknown");
                 fprintf(stderr, ">>> Metadata: %.*s - %.*s\n", static_cast<int>(artist.size()),
@@ -426,7 +397,6 @@ int main(int argc, char* argv[]) {
             }
         }
     };
-#endif
 
     struct BasicClientListener : SendspinClientListener {
         void on_time_sync_updated(float error) override {
@@ -491,26 +461,16 @@ int main(int argc, char* argv[]) {
         bool is_network_ready() override { return true; }
     };
 
-#ifdef BASIC_CLIENT_HAS_AUDIO_SINK
-    BasicPlayerListener player_listener(audio_sink);
+    BasicPlayerListener player_listener(audio_sink, show_player);
     audio_sink.on_frames_played = [&player](uint32_t frames, int64_t timestamp) {
         player.notify_audio_played(frames, timestamp);
     };
-#elif defined(SENDSPIN_ENABLE_PLAYER)
-    BasicPlayerListener player_listener;
-#endif
-#ifdef SENDSPIN_ENABLE_METADATA
-    BasicMetadataListener metadata_listener;
-#endif
+    BasicMetadataListener metadata_listener(show_player);
     BasicClientListener client_listener;
     HostNetworkProvider network_provider;
 
-#ifdef SENDSPIN_ENABLE_PLAYER
     player.set_listener(&player_listener);
-#endif
-#ifdef SENDSPIN_ENABLE_METADATA
     metadata.set_listener(&metadata_listener);
-#endif
     client.set_listener(&client_listener);
     client.set_network_provider(&network_provider);
 
@@ -561,8 +521,15 @@ int main(int argc, char* argv[]) {
 
     // Main loop
     int tick = 0;
+    const long long loop_interval_ms = 10;
+    const int volume_sync_interval_ticks = 25; // 250ms (25 * 10ms loop interval)
+    const int track_progress_log_interval_ticks = 100; // 1s (100 * 10ms loop interval)
+    uint32_t track_progress_ms = 0;
     std::optional<bool> reported_paired;
     while (running.load()) {
+        ++tick;
+        track_progress_ms = client.metadata() ? client.metadata()->get_track_progress_ms() : 0;
+        show_player.send_frame_at_track_offset(track_progress_ms);
         poll_window_keys();
         if (window_gesture.exchange(false)) {
             fprintf(stderr, ">>> Pairing window gesture received\n");
@@ -583,16 +550,15 @@ int main(int argc, char* argv[]) {
         } else {
             reported_paired.reset();
         }
-#ifdef BASIC_CLIENT_HAS_AUDIO_SINK
         // Sync audio sink volume periodically (catches all volume change sources)
-        if (++tick % 25 == 0) {
+        if (tick % volume_sync_interval_ticks == 0) {
             audio_sink.set_volume(player.get_volume());
             audio_sink.set_muted(player.get_muted());
         }
-#else
-        ++tick;
-#endif
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (tick % track_progress_log_interval_ticks == 0 && show_player.is_playing()) {
+            fprintf(stderr, "Track progress: %u ms\n", track_progress_ms);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(loop_interval_ms));
     }
 
     fprintf(stderr, "\nShutting down...\n");
@@ -601,8 +567,5 @@ int main(int argc, char* argv[]) {
 #endif
     client.stop();
 
-#if defined(SENDSPIN_ENABLE_PLAYER) && !defined(BASIC_CLIENT_HAS_AUDIO_SINK)
-    fprintf(stderr, "Total audio bytes received: %zu\n", null_audio_total_bytes);
-#endif
     return 0;
 }

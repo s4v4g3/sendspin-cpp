@@ -240,6 +240,7 @@ bool PortAudioSink::configure(uint32_t sample_rate, uint8_t channels, uint8_t bi
         return false;
     }
     const PaDeviceInfo* device_info = Pa_GetDeviceInfo(device);
+    fprintf(stderr, "PortAudio: using default output device: %s\n", device_info->name);
 
     PaStreamParameters output_params = {};
     output_params.device = device;
